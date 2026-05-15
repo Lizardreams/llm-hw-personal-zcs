@@ -5,7 +5,7 @@ from typing import Dict, List, Any
 from .model import load_model_and_tokenizer
 from .data import load_wikitext, load_pg19
 from .compress import get_compressor_methods
-from .metrics import count_flops_per_token
+from .metrics import count_flops_per_token, compute_ppl
 
 
 def generate_with_kv_compression(model, input_ids, compressor, max_new_tokens, tokenizer, device):
@@ -114,6 +114,22 @@ def run_evaluation(
             compressor = all_methods[method_name]
             print(f"\n  Method: {method_name}")
 
+            # --- PPL Evaluation ---
+            ppl_results = []
+            for i, input_ids_raw in enumerate(texts):
+                compressor.reset()
+                compressor.enabled = True
+                ppl_data = compute_ppl(
+                    input_ids_raw, model,
+                    compressor=None if method_name == "Dense (Baseline)" else compressor,
+                    device=device,
+                )
+                ppl_results.append(ppl_data)
+                print(f"    Sample {i}: PPL={ppl_data['ppl']:.4f}")
+
+            avg_ppl = round(sum(r["ppl"] for r in ppl_results) / len(ppl_results), 4)
+
+            # --- Speed Evaluation ---
             method_results = []
             for i, input_ids in enumerate(texts):
                 input_ids = input_ids.unsqueeze(0).to(device)
@@ -158,6 +174,7 @@ def run_evaluation(
                 "method": method_name,
                 "dataset": dataset_name,
                 "num_samples": len(method_results),
+                "avg_ppl": avg_ppl,
                 "avg_prompt_length": sum(r["prompt_length"] for r in method_results) / len(method_results),
                 "avg_ttft_s": round(sum(r["ttft_s"] for r in method_results) / len(method_results), 4),
                 "avg_tpot_s": round(sum(r["tpot_s"] for r in method_results) / len(method_results), 4),
@@ -167,7 +184,7 @@ def run_evaluation(
             }
             results[f"{dataset_name}/{method_name}"] = avg_result
 
-            print(f"    Avg: TTFT={avg_result['avg_ttft_s']:.4f}s, "
+            print(f"    Avg: PPL={avg_result['avg_ppl']:.4f}, TTFT={avg_result['avg_ttft_s']:.4f}s, "
                   f"TPOT={avg_result['avg_tpot_s']:.4f}s, "
                   f"Throughput={avg_result['avg_throughput']:.2f} tok/s")
 
@@ -182,9 +199,9 @@ def print_summary(results: Dict[str, Any]):
 
     for dataset_name in ["wikitext", "pg19"]:
         print(f"\n--- {dataset_name} ---")
-        print(f"{'Method':<25} {'TTFT(s)':<12} {'TPOT(s)':<12} {'Throughput':<14} {'FLOPs/tok':<14}")
-        print("-" * 77)
+        print(f"{'Method':<25} {'PPL':<12} {'TTFT(s)':<12} {'TPOT(s)':<12} {'Throughput':<14}")
+        print("-" * 75)
         for key, r in results.items():
             if dataset_name in key:
-                print(f"{r['method']:<25} {r['avg_ttft_s']:<12.4f} {r['avg_tpot_s']:<12.4f} "
-                      f"{r['avg_throughput']:<14.2f} {r['avg_flops_per_token']:<14.2f}")
+                print(f"{r['method']:<25} {r['avg_ppl']:<12.4f} {r['avg_ttft_s']:<12.4f} "
+                      f"{r['avg_tpot_s']:<12.4f} {r['avg_throughput']:<14.2f}")

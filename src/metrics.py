@@ -1,7 +1,7 @@
 import time
 import torch
 import numpy as np
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 
 def count_flops_per_token(model_config, seq_len: int) -> float:
@@ -104,4 +104,67 @@ def compute_metrics(
         "throughput_tokens_per_s": round(throughput, 2),
         "total_flops": round(total_flops, 2),
         "avg_flops_per_token": round(avg_flops, 2),
+    }
+
+
+def compute_ppl(
+    input_ids: torch.Tensor,
+    model,
+    compressor: Optional[object] = None,
+    device: str = "cuda",
+    chunk_size: int = 512,
+) -> Dict[str, Any]:
+    """
+    Compute Perplexity (PPL) with optional KV cache compression.
+    Processes text in chunks, compressing KV cache between chunks to simulate
+    the effect of compression on prediction quality.
+
+    PPL = exp(cross_entropy_loss)
+
+    Returns dict with ppl and avg_loss.
+    """
+    input_ids = input_ids.unsqueeze(0).to(device)
+    seq_len = input_ids.shape[1]
+
+    if seq_len < 2:
+        return {"ppl": float("nan"), "avg_loss": float("nan")}
+
+    model.eval()
+    total_loss = 0.0
+    total_tokens = 0
+    past_key_values = None
+
+    with torch.no_grad():
+        for start in range(0, seq_len, chunk_size):
+            end = min(start + chunk_size, seq_len)
+            chunk = input_ids[:, start:end]
+
+            outputs = model(
+                input_ids=chunk,
+                past_key_values=past_key_values,
+                use_cache=True,
+                labels=chunk,
+            )
+
+            loss = outputs.loss
+            if loss is not None:
+                chunk_tokens = end - start
+                total_loss += loss.item() * chunk_tokens
+                total_tokens += chunk_tokens
+
+            past_key_values = outputs.past_key_values
+
+            if compressor is not None:
+                past_key_values = compressor.compress(past_key_values)
+
+    if total_tokens == 0:
+        return {"ppl": float("nan"), "avg_loss": float("nan")}
+
+    avg_loss = total_loss / total_tokens
+    ppl = torch.exp(torch.tensor(avg_loss)).item()
+
+    return {
+        "ppl": round(ppl, 4),
+        "avg_loss": round(avg_loss, 6),
+        "total_tokens": total_tokens,
     }
